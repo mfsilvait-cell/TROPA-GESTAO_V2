@@ -12,7 +12,19 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
 from pathlib import Path
-app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+app = FastAPI(
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    telemetry={
+        "tracing": False,
+        "metrics": False,
+        "logs": False,
+        "operation_spans": False,
+        "auto_configure": False,
+        "exclude": lambda scope: True
+    }
+)
 firebase_admin.initialize_app(credentials.Certificate(json.loads(os.environ['FIREBASE_SERVICE_ACCOUNT_JSON'])))
 DB=os.environ['DATABASE_URL']; ORIGIN=os.getenv('APP_ORIGIN','http://localhost:5173'); SECURE=os.getenv('COOKIE_SECURE','true').lower()=='true'
 @contextmanager
