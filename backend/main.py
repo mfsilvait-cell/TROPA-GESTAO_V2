@@ -43,6 +43,8 @@ with db() as c:
         "ALTER TABLE entries ADD COLUMN IF NOT EXISTS km DOUBLE PRECISION CHECK (km >= 0 AND km <= 100000)",
         "ALTER TABLE entries ADD COLUMN IF NOT EXISTS hours DOUBLE PRECISION CHECK (hours >= 0 AND hours <= 24)",
         "ALTER TABLE entries ADD COLUMN IF NOT EXISTS start_time TEXT",
+        "ALTER TABLE entries ADD COLUMN IF NOT EXISTS fixed_cost_id BIGINT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS entries_fixed_month_unique ON entries(uid,fixed_cost_id,(left(day,7))) WHERE fixed_cost_id IS NOT NULL",
         "ALTER TABLE entries ADD COLUMN IF NOT EXISTS end_time TEXT",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS firebase_uid TEXT UNIQUE",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'DRIVER'",
@@ -132,7 +134,7 @@ def admin_users(month:str,u=Depends(admin)):
 def admin_entries(id:int,u=Depends(admin)):
     with db() as c:
         c.execute('INSERT INTO audit_logs(uid,action,target) VALUES(%s,%s,%s)',(u['id'],'admin.entries.read',id))
-        return c.execute('SELECT id,kind,amount,description,day,category,paid,km,hours,start_time,end_time FROM entries WHERE uid=%s ORDER BY day DESC,id DESC',(id,)).fetchall()
+        return c.execute('SELECT id,kind,amount,description,day,category,paid,km,hours,start_time,end_time,fixed_cost_id FROM entries WHERE uid=%s ORDER BY day DESC,id DESC',(id,)).fetchall()
 
 class ClientCredentials(BaseModel):
     client_id:str
@@ -156,7 +158,7 @@ def integration_health(t=Depends(bearer)):
 def me(u=Depends(user)): return u
 @app.get('/api/entries')
 def entries(u=Depends(user)):
-    with db() as c: return [dict(x) for x in c.execute('SELECT id,kind,amount,description,day,category,paid,km,hours,start_time,end_time FROM entries WHERE uid=%s ORDER BY day DESC,id DESC',(u['id'],))]
+    with db() as c: return [dict(x) for x in c.execute('SELECT id,kind,amount,description,day,category,paid,km,hours,start_time,end_time,fixed_cost_id FROM entries WHERE uid=%s ORDER BY day DESC,id DESC',(u['id'],))]
 @app.post('/api/entries')
 def add(x:Entry,u=Depends(user)):
     with db() as c: c.execute('INSERT INTO entries(uid,kind,amount,description,day,category,paid,km,hours,start_time,end_time) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',(u['id'],x.kind,x.amount,x.description,str(x.day),x.category,int(x.paid or x.kind=='income'),x.km if x.kind=='income' else None,x.hours if x.kind=='income' else None,x.start_time,x.end_time))
@@ -184,6 +186,20 @@ def fixed(u=Depends(user)):
 def add_fixed(x:FixedCost,u=Depends(user)):
     with db() as c: c.execute('INSERT INTO fixed_costs(uid,description,amount) VALUES(%s,%s,%s)',(u['id'],x.description,x.amount))
     return {'ok':True}
+class FixedPayment(BaseModel):
+    day:date
+
+@app.post('/api/fixed/{id}/pay')
+def pay_fixed(id:int,x:FixedPayment,u=Depends(user)):
+    with db() as c:
+        cost=c.execute('SELECT id,description,amount FROM fixed_costs WHERE id=%s AND uid=%s FOR UPDATE',(id,u['id'])).fetchone()
+        if not cost: raise HTTPException(404,'Despesa fixa não encontrada')
+        c.execute("""INSERT INTO entries(uid,kind,amount,description,day,category,paid,fixed_cost_id)
+            VALUES(%s,'expense',%s,%s,%s,'Despesa fixa',1,%s)
+            ON CONFLICT (uid,fixed_cost_id,(left(day,7))) WHERE fixed_cost_id IS NOT NULL
+            DO UPDATE SET paid=1""",(u['id'],cost['amount'],cost['description'],str(x.day),id))
+    return {'ok':True}
+
 @app.delete('/api/fixed/{id}')
 def remove_fixed(id:int,u=Depends(user)):
     with db() as c: c.execute('DELETE FROM fixed_costs WHERE id=%s AND uid=%s',(id,u['id']))
